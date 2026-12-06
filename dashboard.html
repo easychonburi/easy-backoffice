@@ -401,6 +401,19 @@
 @media(max-width:430px){.form-row{flex-wrap:wrap}.form-row>div{flex-basis:100%}.modal-sheet{max-height:90dvh;overflow-y:auto}.cal-grid{min-width:0}.cal-cell{min-width:0}.detail-sheet{max-width:100vw}.bank-account{overflow-wrap:anywhere}}
   .driver-order-action { width:100%; padding:12px; background:#EFF6FF; border:1.5px solid #BFDBFE; border-radius:12px; font-family:'Prompt',sans-serif; font-size:14px; color:#1D4ED8; cursor:pointer; }
   .driver-order-action + .driver-order-action { margin-top:8px; }
+  .order-dialog { position:fixed; inset:auto 0 0; margin:0 auto; width:min(100%, 560px); max-width:100%; max-height:88dvh; border:0; border-radius:22px 22px 0 0; padding:20px 20px max(20px, env(safe-area-inset-bottom)); background:var(--white); color:var(--text); font:inherit; box-shadow:0 12px 48px #0003; }
+  .order-dialog::backdrop { background:#0007; }
+  .order-dialog h2 { font-size:18px; margin:0 0 12px; }
+  .order-dialog p, .order-dialog label { font-size:13px; }
+  .order-dialog p { white-space:pre-wrap; overflow-wrap:anywhere; margin:8px 0; }
+  .order-dialog label { display:block; min-width:0; }
+  .order-dialog input, .order-dialog select { display:block; width:100%; min-width:0; margin-top:4px; padding:9px 10px; border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--white); color:var(--text); font:inherit; }
+  .order-dialog .modal-btn-row { margin-top:16px; }
+  .packing-row { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; border:1px solid var(--border); border-radius:var(--radius); background:var(--soft); padding:12px; margin:8px 0; }
+  .packing-row label:first-child, .packing-row button { grid-column:1 / -1; }
+  .order-dialog .order-delete { color:var(--red-dark); }
+  #order-feedback { inset:0; margin:auto; width:min(calc(100% - 32px), 390px); border-radius:20px; }
+  @media (min-width:640px) { .order-dialog { inset:0; margin:auto; border-radius:22px; } }
   .pickup-location-actions { display:flex; align-items:center; gap:6px; flex-shrink:0; }
   .pickup-location-actions button[aria-label] { width:36px; height:36px; border:1px solid var(--border); border-radius:8px; background:var(--blue-bg); color:var(--blue); font:600 16px 'Prompt',sans-serif; cursor:pointer; }
   .pickup-location-actions button:disabled { opacity:.4; cursor:default; }
@@ -912,7 +925,7 @@ async function openPurchaseSheet() {
   await fetchPendingPurchases();
 }
 
-function closePurchaseSheet(e) {
+async function closePurchaseSheet(e) {
   if (savingPickupPlan) return;
   // ปิดทันทีโดยไม่ถาม (เวลาส่งงานเสร็จ)
   if (e === 'force') {
@@ -921,7 +934,7 @@ function closePurchaseSheet(e) {
   }
   // ถามก่อนปิด (เวลากดปุ่ม ✕ หรือจิ้มโดนพื้นหลังสีดำ)
   if (e === 'prompt' || (e && e.target && e.target.id === 'purchase-overlay')) {
-    if (confirm('ข้อมูลที่เลือกไว้จะหายไป ต้องการปิดหน้าต่างนี้ใช่หรือไม่?')) {
+    if (await orderFeedback('ปิดหน้าต่าง?', 'ข้อมูลที่ยังไม่ได้บันทึกจะหายไป', 'ปิดหน้าต่าง')) {
       document.getElementById('purchase-overlay').classList.remove('visible');
     }
   }
@@ -975,6 +988,7 @@ function renderPurchaseSheet() {
     </div>
     <div style="padding: 16px; padding-bottom: 100px;">
     <div style="margin-bottom:16px;">
+  <button type="button" class="driver-order-action" onclick="openPackingHistory()">ดึงรายการสั่งของจากวันอื่น</button>
   <button type="button" class="driver-order-action" onclick="openPackingEditor()">📦 แก้รายการจัดของตามสาขา</button>
   <button type="button" class="driver-order-action" onclick="showPackingPreview()">👀 ดูรายการจัดของที่คนขับเห็น</button>
   <button type="button" class="driver-order-action" onclick="showDriverView()">
@@ -1245,7 +1259,8 @@ function addQuickManualItem() {
   renderPurchaseSheet();
 }
 
-function removeManualFromCart(id) {
+async function removeManualFromCart(id) {
+  if (!await orderFeedback('ลบรายการนี้?', 'รายการจะถูกนำออกจากตะกร้า', 'ลบรายการ')) return;
   const idx = cartItems.findIndex(c => c.id === id);
   if (idx > -1) { cartItems.splice(idx, 1); renderPurchaseSheet(); }
 }
@@ -1282,7 +1297,8 @@ function assignSelectedItems() {
 }
 
 // ฟังก์ชันสำหรับกดกากบาทลบของออกจากกล่อง
-function unassignItem(gIdx, iIdx) {
+async function unassignItem(gIdx, iIdx) {
+  if (!await orderFeedback('เอารายการออกจากจุดรับ?', 'รายการจะถูกนำออกจากจุดรับนี้', 'เอาออก')) return;
   const item = locGroups[gIdx].items[iIdx];
   const cartItem = cartItems.find(c => c.id === item.cartId);
   if (cartItem) cartItem.assigned = false;
@@ -1292,8 +1308,8 @@ function unassignItem(gIdx, iIdx) {
 }
 
 // ฟังก์ชันสำหรับลบกล่องสถานที่ทิ้งทั้งกล่อง
-function removeLocGroup(gIdx) {
-  if (confirm('ลบจุดนี้แล้วของจะเด้งกลับไปอยู่ในตะกร้ารอจัดนะครับ?')) {
+async function removeLocGroup(gIdx) {
+  if (await orderFeedback('ลบจุดรับนี้?', 'ของที่เลือกจากตะกร้าจะกลับไปรอจัด', 'ลบจุดรับ')) {
     locGroups[gIdx].items.forEach(item => {
       const cartItem = cartItems.find(c => c.id === item.cartId);
       if (cartItem) cartItem.assigned = false;
@@ -1339,7 +1355,8 @@ async function attachPurchasePhoto(input, groupIndex, itemIndex) {
     input.disabled = false;
   }
 }
-function removePurchasePhoto(groupIndex, itemIndex) {
+async function removePurchasePhoto(groupIndex, itemIndex) {
+  if (!await orderFeedback('ลบรูปสินค้า?', '', 'ลบรูป')) return;
   const item = locGroups[groupIndex].items[itemIndex];
   delete item.image;
   item.removePhoto = true;
@@ -1363,8 +1380,8 @@ async function sendToDriver() {
   const editing = Boolean(pickupPlan?.jobId);
   if (!finalItems.length) {
     if (!editing) return showToast('ยังไม่มีรายการสั่งของ', 'error');
-    if (!confirm('ยืนยันลบจุดรับของทั้งหมดสำหรับวันนี้?')) return;
-  } else if (!editing && !confirm(`ยืนยันส่งงาน ${finalItems.length} รายการให้คนขับ?`)) return;
+    if (!await orderFeedback('ลบจุดรับของทั้งหมด?', 'รายการของวันนี้จะถูกล้างเมื่อบันทึก', 'ลบทั้งหมด')) return;
+  } else if (!editing && !await orderFeedback('ส่งงานให้คนขับ?', `มี ${finalItems.length} รายการ`, 'ส่งงาน')) return;
 
   const overlay = document.getElementById('purchase-overlay');
   const list = document.getElementById('purchase-list');
@@ -1375,10 +1392,10 @@ async function sendToDriver() {
   button.textContent = 'กำลังบันทึก…';
   try {
     await apiPost(editing
-      ? {action:'savePickupPlan', date:pickupPlan.date, jobId:pickupPlan.jobId, items:finalItems}
+      ? {action:'savePickupPlan', date:pickupPlan.date, jobId:pickupPlan.jobId, version:pickupPlan.version, items:finalItems}
       : {action:'approvePurchase', items:finalItems});
     overlay.classList.remove('visible');
-    showToast(editing ? 'บันทึกจุดรับของแล้ว' : 'ส่งงานสำเร็จ!');
+    await orderFeedback(editing ? 'บันทึกแล้ว' : 'ส่งงานสำเร็จ', editing ? 'อัปเดตจุดรับของแล้ว' : 'คนขับเปิดดูรายการจุดรับของได้แล้ว');
   } catch (error) {
     showToast(error.message || 'เกิดข้อผิดพลาดในการบันทึก', 'error');
   } finally {
@@ -1424,6 +1441,84 @@ window.addEventListener('load', async () => {
   showLoading(false);
 });
 
+  function orderFeedback(title, message, action) {
+    const dialog = document.getElementById('order-feedback');
+    dialog.querySelector('h2').textContent = title;
+    dialog.querySelector('p').textContent = message;
+    dialog.querySelector('[value="cancel"]').hidden = !action;
+    dialog.querySelector('[value="confirm"]').textContent = action || 'ตกลง';
+    dialog.returnValue = '';
+    return new Promise(resolve => {
+      dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), {once:true});
+      dialog.showModal();
+    });
+  }
+
+  function orderSummary(orders) {
+    return Object.entries(orders).filter(([, items]) => items.length)
+      .map(([branch, items]) => branch + '\n' + items.map(item => '• ' + item).join('\n')).join('\n\n');
+  }
+
+  async function openPackingHistory() {
+    try {
+      const {data} = await apiGet('action=getPackingOrdersForAdmin');
+      const dialog = document.getElementById('packing-history');
+      const form = dialog.querySelector('form');
+      const date = form.elements.sourceDate;
+      const status = dialog.querySelector('[role="status"]');
+      const publish = dialog.querySelector('[data-publish]');
+      const reset = dialog.querySelector('[data-reset]');
+      let previewDate = '';
+      date.max = data.date;
+      date.value = data.sourceDate;
+      status.textContent = data.sourceDate ? 'กำลังใช้รายการจากวันที่ ' + data.sourceDate : 'กำลังใช้รายการตามรอบปกติ';
+      publish.disabled = true;
+      reset.hidden = !data.sourceDate;
+      date.oninput = () => {
+        previewDate = '';
+        publish.disabled = true;
+        status.textContent = '';
+      };
+      form.onsubmit = async event => {
+        event.preventDefault();
+        const selected = date.value;
+        previewDate = '';
+        publish.disabled = true;
+        status.textContent = 'กำลังโหลด…';
+        try {
+          const {data:orders} = await apiGet('action=previewPackingOrders&source_date=' + encodeURIComponent(selected));
+          if (date.value !== selected) return;
+          const summary = orderSummary(orders);
+          status.textContent = summary || 'ไม่พบรายการสั่งของในวันที่เลือก';
+          previewDate = summary ? selected : '';
+          publish.disabled = !previewDate;
+        } catch (error) {
+          if (date.value === selected) status.textContent = error.message;
+        }
+      };
+      const apply = async sourceDate => {
+        const message = sourceDate ? 'หน้าคนขับวันนี้จะแสดงรายการจากวันที่ ' + sourceDate : 'หน้าคนขับวันนี้จะกลับไปแสดงรายการตามรอบปกติ';
+        const confirmation = message + '\nรายการจัดของที่แก้ไว้ก่อนหน้านี้จะถูกแทนที่';
+        if (!await orderFeedback(sourceDate ? 'ใช้รายการจากวันที่เลือก?' : 'กลับไปใช้รายการตามรอบ?', confirmation, 'ยืนยัน')) return;
+        const controls = Array.from(form.elements).filter(control => !control.disabled);
+        controls.forEach(control => control.disabled = true);
+        status.textContent = 'กำลังบันทึก…';
+        try {
+          await apiPost({action:'setPackingSource', date:data.date, version:data.revision, source_date:sourceDate});
+          dialog.close();
+          await orderFeedback('บันทึกแล้ว', message);
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          controls.forEach(control => control.disabled = false);
+        }
+      };
+      publish.onclick = () => previewDate && apply(previewDate);
+      reset.onclick = () => apply('');
+      dialog.showModal();
+    } catch (error) { showToast(error.message, 'error'); }
+  }
+
   async function openPackingEditor(){
     const dialog=document.getElementById('packing-editor'),form=dialog.querySelector('form');
     const select=form.elements.branch,rows=document.getElementById('packing-editor-rows'),message=document.getElementById('packing-editor-status');
@@ -1434,17 +1529,17 @@ window.addEventListener('load', async () => {
       function addRow(item=''){
         const match=item.match(/^(.*?)\s+(\d+(?:\.\d+)?)\s+(.+)$/);
         const row=document.createElement('fieldset');
-        row.style.cssText='display:grid;gap:8px;border:1px solid var(--border);padding:10px;margin:8px 0';
+        row.className='packing-row';
         for(const [key,label,value] of [['name','ชื่อรายการ',match?.[1]??item],['qty','จำนวน',match?.[2]??''],['unit','หน่วย',match?.[3]??'']]){
           const field=document.createElement('label'),input=document.createElement('input');
           field.textContent=label;
           Object.assign(input,{name:key,value,required:key==='name'});
           if(key==='qty')input.inputMode='decimal';
-          input.style.cssText='display:block;width:100%;padding:8px';
           field.append(input); row.append(field);
         }
         const remove=document.createElement('button');
-        remove.type='button'; remove.className='modal-btn secondary'; remove.textContent='ลบรายการ'; remove.onclick=()=>row.remove();
+        remove.type='button'; remove.className='modal-btn secondary order-delete'; remove.textContent='ลบรายการ';
+        remove.onclick=async()=>{if(await orderFeedback('ลบรายการนี้?', 'กดบันทึกเพื่ออัปเดตรายการที่คนขับเห็น', 'ลบรายการ'))row.remove();};
         row.append(remove); rows.append(row);
       }
       const render=()=>{rows.replaceChildren();message.textContent='';(Object.hasOwn(data.orders,select.value)?data.orders[select.value]:[]).forEach(addRow);};
@@ -1455,19 +1550,18 @@ window.addEventListener('load', async () => {
         event.preventDefault();
         const branch=select.value;
         const items=Array.from(rows.children,row=>Object.fromEntries(Array.from(row.querySelectorAll('input'),input=>[input.name,input.value])));
-        if(!items.length&&!confirm('ลบทุกรายการจัดของของสาขานี้วันนี้ใช่ไหม?'))return;
         const controls=Array.from(form.elements);
         controls.forEach(control=>control.disabled=true);
         message.textContent='กำลังบันทึก…';
         try{
-          await apiPost({action:'savePackingOrders',date:data.date,branch,version:Object.hasOwn(data.versions,branch)?data.versions[branch]:'',original_items:Object.hasOwn(data.orders,branch)?data.orders[branch]:[],items});
+          await apiPost({action:'savePackingOrders',date:data.date,branch,version:data.revision,original_items:Object.hasOwn(data.orders,branch)?data.orders[branch]:[],items});
           try {
             ({data}=await apiGet('action=getPackingOrdersForAdmin'));
             render();
-            message.textContent='บันทึกแล้ว · สาขา '+branch;
+            await orderFeedback('บันทึกแล้ว', 'อัปเดตรายการจัดของสาขา ' + branch);
           } catch {
             dialog.close();
-            showToast('บันทึกแล้ว แต่โหลดรายการล่าสุดไม่สำเร็จ');
+            await orderFeedback('บันทึกแล้ว', 'โหลดรายการล่าสุดไม่สำเร็จ กรุณาเปิดหน้าต่างอีกครั้ง');
           }
         }catch(error){message.textContent=error.message;}
         finally{controls.forEach(control=>control.disabled=false);}
@@ -1478,9 +1572,7 @@ window.addEventListener('load', async () => {
   async function showPackingPreview() {
     try {
       const {data}=await apiGet('action=getPackingOrdersForAdmin');
-      const branches=Object.entries(data.orders).filter(([,items])=>items.length);
-      const summary=branches.map(([branch,items])=>branch+'\n'+items.map(item=>' • '+item).join('\n')).join('\n\n');
-      alert(summary ? 'รายการจัดของขึ้นรถ\n\n'+summary : 'วันนี้ยังไม่มีรายการจัดของขึ้นรถ');
+      await orderFeedback('รายการจัดของที่คนขับเห็น', orderSummary(data.orders) || 'วันนี้ยังไม่มีรายการจัดของขึ้นรถ');
     } catch (error) {
       showToast(error.message,'error');
     }
@@ -1508,7 +1600,30 @@ window.addEventListener('load', async () => {
 }
   
 </script>
-<dialog id="packing-editor" aria-label="แก้รายการจัดของตามสาขา" style="margin:auto;width:min(92vw,560px);max-height:85vh;padding:16px;border:0;border-radius:16px">
+<dialog id="order-feedback" class="order-dialog" aria-labelledby="order-feedback-title">
+  <form method="dialog">
+    <h2 id="order-feedback-title"></h2>
+    <p></p>
+    <div class="modal-btn-row">
+      <button class="modal-btn secondary" value="cancel" autofocus>ยกเลิก</button>
+      <button class="modal-btn primary" value="confirm">ตกลง</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="packing-history" class="order-dialog" aria-labelledby="packing-history-title">
+  <form>
+    <h2 id="packing-history-title">ดึงรายการสั่งของจากวันอื่น</h2>
+    <label>วันที่เช็กสต็อก <input type="date" name="sourceDate" required></label>
+    <p role="status"></p>
+    <div class="modal-btn-row">
+      <button type="button" class="modal-btn secondary" onclick="this.closest('dialog').close()">ปิด</button>
+      <button type="submit" class="modal-btn secondary">ดูรายการ</button>
+    </div>
+    <button type="button" class="driver-order-action" data-publish disabled>ใช้รายการนี้สำหรับวันนี้</button>
+    <button type="button" class="driver-order-action" data-reset hidden>กลับไปใช้รายการตามรอบปกติ</button>
+  </form>
+</dialog>
+<dialog id="packing-editor" class="order-dialog" aria-label="แก้รายการจัดของตามสาขา">
   <form>
     <h2>แก้รายการจัดของตามสาขา</h2>
     <label>สาขา <select name="branch"></select></label>

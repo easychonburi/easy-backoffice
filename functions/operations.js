@@ -92,7 +92,7 @@ function manualStockOrders(body, branch) {
     const item = catalogue.get(name);
     if (!item && order.custom !== true) fail('ไม่พบรายการสั่งเพิ่ม: ' + name);
     names.add(name);
-    return name + ' ' + stockOrderQuantity(order.qty, name) + ' ' + (item?.unit || 'หน่วย');
+    return name + ' ' + stockOrderQuantity(order.qty, name) + ' ' + (item?.orderUnit || item?.unit || 'หน่วย');
   });
 }
 async function saveStock(body,user){
@@ -108,7 +108,101 @@ async function saveStock(body,user){
   const lineNotice=workOrders.length?await notify.after(()=>notify.line('📝 ใบสั่งงานครัวกลาง ('+day()+')\n\n'+workOrders.map(w=>`👉 ${w.name}: +${w.qty} ${w.unit}`).join('\n'))):{};
   return {success:true,log_id,workOrders,...notice,...lineNotice};
 }
-exports.actions=new Set(['getCentralTargets','updateCentralTarget','getDriverOrderQuantities','updateDriverOrderQuantity','getNotificationSettings','saveNotificationSettings','submitDriverPacking','getStaff','getBranches','getSettings','clockIn','clockOut','getTodayStatus','getTimesheets','upsertTimesheet','updateTimesheetOT','getPayrollRuns','savePayrollRun','markAdvancesDeducted','sendPayrollNotify','getAdvances','saveAdvance','getLeaves','saveLeave','deleteLeave','getStockItems','saveStockLog','getTodayStockOrders','getDriverOrders','getPickups','getPendingPurchases','approvePurchase','submitDriverReturn','uploadDriverPhoto']);
+
+const packingPlanRef = () => db().collection('driver_packing_plans').doc(day());
+
+function packingSourceDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value > day()) fail('กรุณาเลือกวันที่เช็กสต็อก');
+  const start = new Date(value + 'T00:00:00+07:00');
+  if (!Number.isFinite(start.getTime()) || start.toLocaleDateString('en-CA', {timeZone: 'Asia/Bangkok'}) !== value) fail('วันที่เช็กสต็อกไม่ถูกต้อง');
+  return value;
+}
+
+async function stockPackingOrders(sourceDate) {
+  const from = sourceDate ? Date.parse(sourceDate + 'T00:00:00+07:00') : Date.now() - 18 * 3600000;
+  const until = sourceDate ? from + 86400000 : Date.now() + 1;
+  const snapshot = await db().collection('stock_logs')
+    .where('checked_at', '>=', new Date(from).toISOString())
+    .where('checked_at', '<', new Date(until).toISOString()).get();
+  const latest = new Map();
+  for (const doc of snapshot.docs) {
+    const log = doc.data();
+    if (log.mode !== 'close' || isCentralStock(log)) continue;
+    const previous = latest.get(log.branch_id);
+    if (!previous || log.checked_at > previous.checked_at) latest.set(log.branch_id, log);
+  }
+  const orders = Object.create(null);
+  for (const log of latest.values()) {
+    const items = [...new Set(JSON.parse(log.orders_json || '[]'))];
+    if (items.length) orders[log.branch_name || log.branch_id] = items;
+  }
+  return orders;
+}
+
+async function packingPlan() {
+  const saved = (await packingPlanRef().get()).data();
+  const orders = saved?.sourceDate ? JSON.parse(saved.ordersJson) : await stockPackingOrders();
+  const overrides = JSON.parse(saved?.overridesJson || '{}');
+  return {date: day(), sourceDate: saved?.sourceDate || '', revision: saved?.revision || '', orders: {...orders, ...overrides}};
+}
+
+async function savePackingOrders(body) {
+  const date = day();
+  if (body.date !== date) fail('วันจัดของเปลี่ยนแล้ว กรุณาโหลดหน้าใหม่', 409);
+  const current = await packingPlan();
+  const branches = await list('branches');
+  if (!branches.some(branch => !isCentralStock(branch) && branch.name === body.branch) && !Object.hasOwn(current.orders, body.branch)) fail('ไม่พบสาขา');
+  if (!Array.isArray(body.items) || body.items.length > 150) fail('รายการจัดของไม่ถูกต้อง');
+  const items = body.items.map(item => {
+    const name = typeof item?.name === 'string' ? item.name.trim() : '';
+    const qty = String(item?.qty ?? '').trim();
+    const unit = typeof item?.unit === 'string' ? item.unit.trim() : '';
+    if (!name || name.length > 150 || unit.length > 30) fail('กรุณากรอกชื่อและหน่วยให้ถูกต้อง');
+    if (!qty && !unit) return name;
+    if (!unit) fail('กรุณากรอกหน่วยของ ' + name);
+    return [name, stockOrderQuantity(qty, name), unit].join(' ');
+  });
+  if (body.version !== current.revision || JSON.stringify(body.original_items) !== JSON.stringify(current.orders[body.branch] || [])) fail('รายการเปลี่ยนแล้ว กรุณาเปิดหน้าใหม่', 409);
+  const ref = db().collection('driver_packing_plans').doc(date);
+  await db().runTransaction(async transaction => {
+    const saved = (await transaction.get(ref)).data();
+    if ((saved?.revision || '') !== current.revision) fail('รายการเปลี่ยนแล้ว กรุณาเปิดหน้าใหม่', 409);
+    const overrides = {...JSON.parse(saved?.overridesJson || '{}'), [body.branch]: items};
+    transaction.set(ref, {overridesJson: JSON.stringify(overrides), revision: id('PACK')}, {merge: true});
+  });
+  return ok({});
+}
+
+async function latestPickupJob(store, transaction, date = day()) {
+  const query = store.collection('driver_jobs').where('date', '==', date);
+  const snapshot = transaction ? await transaction.get(query) : await query.get();
+  return snapshot.docs.map(doc => ({...doc.data(), _id: doc.id}))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+}
+
+async function savePickupPlan(body) {
+  const date = day();
+  if (body.date !== date || !Array.isArray(body.items) || body.items.length > 150) fail('แผนจุดรับของไม่ถูกต้อง');
+  await db().runTransaction(async transaction => {
+    const job = await latestPickupJob(db(), transaction, date);
+    if (!job || job._id !== body.jobId || (job.updated_at || '') !== body.version) fail('รายการจุดรับของเปลี่ยนแล้ว กรุณาเปิดหน้าใหม่', 409);
+    const previous = JSON.parse(job.items_json || '[]');
+    const items = body.items.map(item => {
+      const name = typeof item?.name === 'string' ? item.name.trim() : '';
+      const location = typeof item?.location === 'string' ? item.location.trim() : '';
+      const qty = String(item?.qty ?? '').trim();
+      const unit = typeof item?.unit === 'string' ? item.unit.trim() : '';
+      if (!name || !location || !qty) fail('กรอกรายการสั่งของให้ครบ');
+      if (item.image && (typeof item.image !== 'string' || item.image.length > 180000 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(item.image))) fail('รูปสินค้าไม่ถูกต้อง');
+      const image = item.image || (!item.removePhoto && previous[item.originalIndex]?.image);
+      return {name, location, qty, unit, ...(image ? {image} : {})};
+    });
+    transaction.update(db().collection('driver_jobs').doc(job._id), {items_json: JSON.stringify(items), updated_at: now()});
+  });
+  return ok({});
+}
+
+exports.actions=new Set(['getPackingOrdersForAdmin','previewPackingOrders','setPackingSource','savePackingOrders','getPickupPlan','savePickupPlan','getCentralTargets','updateCentralTarget','getDriverOrderQuantities','updateDriverOrderQuantity','getNotificationSettings','saveNotificationSettings','submitDriverPacking','getStaff','getBranches','getSettings','clockIn','clockOut','getTodayStatus','getTimesheets','upsertTimesheet','updateTimesheetOT','getPayrollRuns','savePayrollRun','markAdvancesDeducted','sendPayrollNotify','getAdvances','saveAdvance','getLeaves','saveLeave','deleteLeave','getStockItems','saveStockLog','getTodayStockOrders','getDriverOrders','getPickups','getPickupItemPhoto','getPendingPurchases','approvePurchase','submitDriverReturn','uploadDriverPhoto']);
 exports.handle=async(body,user,safe)=>{
   const action=body.action;
   if(action==='getBranches')return ok((await list('branches')).filter(b=>b.status==='active'));
@@ -119,27 +213,58 @@ exports.handle=async(body,user,safe)=>{
   if(action==='clockOut')return clockOut(body,user);
   if(action==='getStockItems'){const branch=await get('branches',(user.role==='admin'?body.branch_id:user.branch_id)||'_none');return ok(getItemsListByMode(body.mode,branch?.name.includes('หนองตำลึง')?'BR005':branch?.branch_id));}
   if(action==='saveStockLog')return saveStock(body,user);
-  if(['getDriverOrders','getPickups','submitDriverReturn','uploadDriverPhoto','submitDriverPacking'].includes(action)){
+  if(['getDriverOrders','getPickups','getPickupItemPhoto','submitDriverReturn','uploadDriverPhoto','submitDriverPacking'].includes(action)){
     driver(user);
     if(action==='uploadDriverPhoto')return notify.photo(body,user);
     if(action==='submitDriverPacking')return packing(body,user);
     if(action==='submitDriverReturn'){if(!Array.isArray(body.items))fail('รายการไม่ถูกต้อง');const log_id=id('ST_DRV');await db().collection('stock_logs').doc(log_id).set({log_id,branch_id:'DRIVER',branch_name:'รถคนขับ',mode:'return',items_json:JSON.stringify(body.items),orders_json:'[]',staff_id:user.staff_id,staff_name:user.nickname||user.name,checked_at:now()});return {success:true,...await notify.after(()=>notify.telegram(`📥 ${user.nickname||user.name} คืนสต็อกเรียบร้อย!\n${body.items.map(i=>i.name+' '+(i.qty??i.value??'')+' '+(i.unit||'')).join('\n')}`,'telegram_chat_driver'))};}
-    if(action==='getPickups'){const job=(await list('driver_jobs')).filter(j=>j.date===day()).sort((a,b)=>b.created_at.localeCompare(a.created_at))[0],group={};for(const item of job?JSON.parse(job.items_json):[])(group[item.location]??=[]).push(`${item.name} ${item.qty} ${item.unit}`);return ok(group);}
-    const latestByBranch = new Map();
-    const cutoff = Date.now() - 18 * 3600000;
-    for (const log of await list('stock_logs')) {
-      if (log.mode !== 'close' || isCentralStock(log) || !(Date.parse(log.checked_at) >= cutoff)) continue;
-      const previous = latestByBranch.get(log.branch_id);
-      if (!previous || log.checked_at > previous.checked_at) latestByBranch.set(log.branch_id, log);
+    if(action==='getPickups') {
+      const job = await latestPickupJob(db());
+      const group = Object.create(null);
+      const items = job ? JSON.parse(job.items_json || '[]') : [];
+      for (const [index, item] of items.entries()) {
+        const label = [item.name, item.qty, item.unit].filter(value => value != null && value !== '').join(' ');
+        const withPhoto = body.with_photos === '1' && item.image;
+        (group[item.location] ??= []).push(withPhoto ? {label, job_id: job._id, index} : label);
+      }
+      return ok(group);
     }
-    const group = Object.create(null);
-    for (const log of latestByBranch.values()) {
-      const orders = [...new Set(JSON.parse(log.orders_json || '[]'))];
-      if (orders.length) group[log.branch_name || log.branch_id] = orders;
+    if(action==='getPickupItemPhoto') {
+      const job = await latestPickupJob(db());
+      if (!job || body.job_id !== job._id || !Number.isSafeInteger(body.index) || body.index < 0) fail('ไม่พบรูปสินค้า', 404);
+      const image = JSON.parse(job.items_json || '[]')[body.index]?.image;
+      if (!image) fail('ไม่พบรูปสินค้า', 404);
+      return ok({image});
     }
-    return ok(group);
+    return ok((await packingPlan()).orders);
   }
   admin(user);
+  if(action==='getPackingOrdersForAdmin') {
+    const plan = await packingPlan();
+    const branches = (await list('branches')).filter(branch => !isCentralStock(branch)).map(branch => branch.name);
+    return ok({...plan, branches: [...new Set([...branches.filter(Boolean), ...Object.keys(plan.orders)])]});
+  }
+  if(action==='previewPackingOrders') return ok(await stockPackingOrders(packingSourceDate(body.source_date)));
+  if(action==='setPackingSource') {
+    if (body.date !== day()) fail('วันจัดของเปลี่ยนแล้ว กรุณาโหลดหน้าใหม่', 409);
+    const sourceDate = body.source_date === '' ? '' : packingSourceDate(body.source_date);
+    const orders = sourceDate ? await stockPackingOrders(sourceDate) : {};
+    if (sourceDate && !Object.keys(orders).length) fail('ไม่พบรายการสั่งของในวันที่เลือก');
+    const ref = db().collection('driver_packing_plans').doc(body.date);
+    await db().runTransaction(async transaction => {
+      const current = (await transaction.get(ref)).data();
+      if ((current?.revision || '') !== body.version) fail('รายการเปลี่ยนแล้ว กรุณาเปิดหน้าใหม่', 409);
+      transaction.set(ref, {sourceDate, ordersJson: JSON.stringify(orders), revision: id('PACK')});
+    });
+    return ok({});
+  }
+  if(action==='savePackingOrders') return savePackingOrders(body);
+  if(action==='getPickupPlan') {
+    const job = await latestPickupJob(db());
+    const items = job ? JSON.parse(job.items_json || '[]') : [];
+    return ok({date: day(), jobId: job?._id || '', version: job?.updated_at || '', items: items.map(({image, ...item}) => ({...item, has_photo: Boolean(image)}))});
+  }
+  if(action==='savePickupPlan') return savePickupPlan(body);
   if(action==='getNotificationSettings')return ok(await notify.read());
   if(action==='saveNotificationSettings')return ok(await notify.save(body));
   if(action==='getCentralTargets')return ok(await shop.targets());

@@ -462,7 +462,7 @@ function renderStockItems() {
           <label for="order_qty_${safeId}">จำนวนที่ต้องการสั่ง</label>
           <input type="number" class="num-input" step="any" inputmode="decimal" id="order_qty_${safeId}"
             placeholder="จำนวน" aria-label="จำนวนที่ต้องการสั่ง ${item.name}" oninput="orderRequests['${item.name}'] = this.value">
-          <span class="unit-text">${item.unit || 'หน่วย'}</span>
+          <span class="unit-text">${item.orderUnit || item.unit || 'หน่วย'}</span>
         </div>`;
       }
       if (!item.orderOnly) {
