@@ -143,7 +143,7 @@ async function packingPlan() {
   const saved = (await packingPlanRef().get()).data();
   const orders = saved?.sourceDate ? JSON.parse(saved.ordersJson) : await stockPackingOrders();
   const overrides = JSON.parse(saved?.overridesJson || '{}');
-  return {date: day(), sourceDate: saved?.sourceDate || '', revision: saved?.revision || '', orders: {...orders, ...overrides}};
+  return {date: day(), sourceDate: saved?.sourceDate || '', revision: saved?.revision || '', branchSources: JSON.parse(saved?.branchSourcesJson || '{}'), orders: {...orders, ...overrides}};
 }
 
 async function savePackingOrders(body) {
@@ -247,14 +247,30 @@ exports.handle=async(body,user,safe)=>{
   if(action==='previewPackingOrders') return ok(await stockPackingOrders(packingSourceDate(body.source_date)));
   if(action==='setPackingSource') {
     if (body.date !== day()) fail('วันจัดของเปลี่ยนแล้ว กรุณาโหลดหน้าใหม่', 409);
+    const {branch} = body;
+    const branches = await list('branches');
+    if (typeof branch !== 'string' || !branches.some(item => !isCentralStock(item) && item.name === branch)) fail('ไม่พบสาขา');
     const sourceDate = body.source_date === '' ? '' : packingSourceDate(body.source_date);
     const orders = sourceDate ? await stockPackingOrders(sourceDate) : {};
-    if (sourceDate && !Object.keys(orders).length) fail('ไม่พบรายการสั่งของในวันที่เลือก');
+    if (sourceDate && !Object.hasOwn(orders, branch)) fail('ไม่พบรายการสั่งของของสาขานี้ในวันที่เลือก');
     const ref = db().collection('driver_packing_plans').doc(body.date);
     await db().runTransaction(async transaction => {
       const current = (await transaction.get(ref)).data();
       if ((current?.revision || '') !== body.version) fail('รายการเปลี่ยนแล้ว กรุณาเปิดหน้าใหม่', 409);
-      transaction.set(ref, {sourceDate, ordersJson: JSON.stringify(orders), revision: id('PACK')});
+      const overrides = new Map(Object.entries(JSON.parse(current?.overridesJson || '{}')));
+      const sources = new Map(Object.entries(JSON.parse(current?.branchSourcesJson || '{}')));
+      if (sourceDate) {
+        overrides.set(branch, orders[branch]);
+        sources.set(branch, sourceDate);
+      } else if (sources.has(branch)) {
+        overrides.delete(branch);
+        sources.delete(branch);
+      }
+      transaction.set(ref, {
+        overridesJson: JSON.stringify(Object.fromEntries(overrides)),
+        branchSourcesJson: JSON.stringify(Object.fromEntries(sources)),
+        revision: id('PACK')
+      }, {merge:true});
     });
     return ok({});
   }

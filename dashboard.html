@@ -1465,46 +1465,53 @@ window.addEventListener('load', async () => {
       const dialog = document.getElementById('packing-history');
       const form = dialog.querySelector('form');
       const date = form.elements.sourceDate;
+      const branch = form.elements.sourceBranch;
       const status = dialog.querySelector('[role="status"]');
       const publish = dialog.querySelector('[data-publish]');
       const reset = dialog.querySelector('[data-reset]');
-      let previewDate = '';
+      let preview = null;
       date.max = data.date;
-      date.value = data.sourceDate;
-      status.textContent = data.sourceDate ? 'กำลังใช้รายการจากวันที่ ' + data.sourceDate : 'กำลังใช้รายการตามรอบปกติ';
-      publish.disabled = true;
-      reset.hidden = !data.sourceDate;
-      date.oninput = () => {
-        previewDate = '';
+      const previousBranch = branch.value;
+      branch.replaceChildren(new Option('เลือกสาขา', ''), ...data.branches.map(name => new Option(name, name)));
+      branch.value = data.branches.includes(previousBranch) ? previousBranch : '';
+      function invalidatePreview() {
+        preview = null;
         publish.disabled = true;
-        status.textContent = '';
-      };
+        const source = Object.hasOwn(data.branchSources, branch.value) ? data.branchSources[branch.value] : '';
+        reset.hidden = !source;
+        status.textContent = source ? 'สาขานี้กำลังใช้รายการจากวันที่ ' + source : '';
+      }
+      date.value = branch.value && Object.hasOwn(data.branchSources, branch.value) ? data.branchSources[branch.value] : '';
+      date.oninput = invalidatePreview;
+      branch.onchange = invalidatePreview;
+      invalidatePreview();
       form.onsubmit = async event => {
         event.preventDefault();
-        const selected = date.value;
-        previewDate = '';
-        publish.disabled = true;
+        const selection = {date: date.value, branch: branch.value};
+        invalidatePreview();
         status.textContent = 'กำลังโหลด…';
+        const selectionUnchanged = () => date.value === selection.date && branch.value === selection.branch;
         try {
-          const {data:orders} = await apiGet('action=previewPackingOrders&source_date=' + encodeURIComponent(selected));
-          if (date.value !== selected) return;
-          const summary = orderSummary(orders);
-          status.textContent = summary || 'ไม่พบรายการสั่งของในวันที่เลือก';
-          previewDate = summary ? selected : '';
-          publish.disabled = !previewDate;
+          const {data:orders} = await apiGet('action=previewPackingOrders&source_date=' + encodeURIComponent(selection.date));
+          if (!selectionUnchanged()) return;
+          const items = Object.hasOwn(orders, selection.branch) ? orders[selection.branch] : [];
+          status.textContent = items.length ? items.map(item => '• ' + item).join('\n') : 'ไม่พบรายการสั่งของของสาขานี้ในวันที่เลือก';
+          preview = items.length ? selection : null;
+          publish.disabled = !preview;
         } catch (error) {
-          if (date.value === selected) status.textContent = error.message;
+          if (selectionUnchanged()) status.textContent = error.message;
         }
       };
-      const apply = async sourceDate => {
-        const message = sourceDate ? 'หน้าคนขับวันนี้จะแสดงรายการจากวันที่ ' + sourceDate : 'หน้าคนขับวันนี้จะกลับไปแสดงรายการตามรอบปกติ';
-        const confirmation = message + '\nรายการจัดของที่แก้ไว้ก่อนหน้านี้จะถูกแทนที่';
-        if (!await orderFeedback(sourceDate ? 'ใช้รายการจากวันที่เลือก?' : 'กลับไปใช้รายการตามรอบ?', confirmation, 'ยืนยัน')) return;
+      const apply = async (selectedBranch, sourceDate) => {
+        const message = sourceDate
+          ? 'สาขา ' + selectedBranch + ' จะใช้รายการจากวันที่ ' + sourceDate
+          : 'สาขา ' + selectedBranch + ' จะกลับไปใช้รายการตามรอบปกติ';
+        if (!await orderFeedback(sourceDate ? 'ใช้รายการย้อนหลังสำหรับสาขานี้?' : 'กลับไปใช้รายการตามรอบ?', message, 'ยืนยัน')) return;
         const controls = Array.from(form.elements).filter(control => !control.disabled);
         controls.forEach(control => control.disabled = true);
         status.textContent = 'กำลังบันทึก…';
         try {
-          await apiPost({action:'setPackingSource', date:data.date, version:data.revision, source_date:sourceDate});
+          await apiPost({action:'setPackingSource', date:data.date, version:data.revision, branch:selectedBranch, source_date:sourceDate});
           dialog.close();
           await orderFeedback('บันทึกแล้ว', message);
         } catch (error) {
@@ -1513,8 +1520,8 @@ window.addEventListener('load', async () => {
           controls.forEach(control => control.disabled = false);
         }
       };
-      publish.onclick = () => previewDate && apply(previewDate);
-      reset.onclick = () => apply('');
+      publish.onclick = () => preview && apply(preview.branch, preview.date);
+      reset.onclick = () => branch.value && apply(branch.value, '');
       dialog.showModal();
     } catch (error) { showToast(error.message, 'error'); }
   }
@@ -1613,14 +1620,15 @@ window.addEventListener('load', async () => {
 <dialog id="packing-history" class="order-dialog" aria-labelledby="packing-history-title">
   <form>
     <h2 id="packing-history-title">ดึงรายการสั่งของจากวันอื่น</h2>
+    <label>สาขา <select name="sourceBranch" required></select></label>
     <label>วันที่เช็กสต็อก <input type="date" name="sourceDate" required></label>
     <p role="status"></p>
     <div class="modal-btn-row">
       <button type="button" class="modal-btn secondary" onclick="this.closest('dialog').close()">ปิด</button>
       <button type="submit" class="modal-btn secondary">ดูรายการ</button>
     </div>
-    <button type="button" class="driver-order-action" data-publish disabled>ใช้รายการนี้สำหรับวันนี้</button>
-    <button type="button" class="driver-order-action" data-reset hidden>กลับไปใช้รายการตามรอบปกติ</button>
+    <button type="button" class="driver-order-action" data-publish disabled>ใช้รายการนี้กับสาขาที่เลือก</button>
+    <button type="button" class="driver-order-action" data-reset hidden>คืนรายการตามรอบปกติของสาขานี้</button>
   </form>
 </dialog>
 <dialog id="packing-editor" class="order-dialog" aria-label="แก้รายการจัดของตามสาขา">
